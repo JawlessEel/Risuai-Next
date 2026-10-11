@@ -18,9 +18,9 @@ branching in application code, callers just do `const db = await getDb(); db.sel
   `messages`, `messageSessions`, `modules`, `regexscripts`). Written once, using
   the helpers from `columns.ts` — never imports `drizzle-orm/pg-core` or `drizzle-orm/sqlite-core`
   directly.
-- `src/lib/message.ts` — `MessageVariant` / `MessageContentBlock`, the shapes stored in
-  `messages.variants` (see below). Lives outside `server/` (isomorphic, no server-only imports) since the chat UI needs the
-  same type to render messages.
+- `src/lib/message.ts` — `MessageRole`, plus `MessageVariant` / `MessageContentBlock`, the shapes
+  stored in `messages.variants` (see below). Lives outside `server/` (isomorphic, no server-only
+  imports) since the chat UI needs the same types to render messages.
 - `src/lib/server/db/index.ts` — `getDb(cenv?)`, which lazily connects using whichever driver
   `DATABASE_MODE` resolved to and caches the connection in module state (`realDb`). `cenv` is only
   used for `CLOUDFLARE` mode, to pass through the Cloudflare Workers `env` binding when available
@@ -35,6 +35,9 @@ branching in application code, callers just do `const db = await getDb(); db.sel
   `regenerateMessage`, `switchMessageVariant`, `forkChatSession` — each takes the caller's
   `owner` and checks it against `messages.owner`/`chatSessions.owner` as part of its query (never
   a separate round trip), and throws if the row doesn't exist or doesn't belong to that owner.
+  `getRecentMessages` returns each message with all of its variants (the shown one is
+  `variants[activeVariant]`); `createMessage` requires a `role`; `switchMessageVariant` takes an
+  index into `variants`, not an id.
 - `src/lib/server/db/position.ts` — thin wrapper around the `fractional-indexing` npm package
   (not hand-rolled: the base-N key generation is easy to get subtly wrong, e.g. running out of
   precision under repeated inserts at the same spot). Every `position` column in `schema.ts`
@@ -131,12 +134,11 @@ needs it.
 - `chatSessions` — owned by an `accounts` row (`onDelete: 'cascade'`). `enabledModules`/`chatVars`
   are JSON arrays, `toggles` is a JSON string→boolean map.
 - `messages` — one row per turn. `role` is a small numeric enum (`MessageRole` in
-  `src/lib/message.ts`: 0 none, 1 user, 2 assistant, 3 system —
-  `None` is for role-less input some models/providers accept) and is independent of `speakerId` (which
-  module spoke; null = the account owner or a since-deleted module). Never derive role from
-  `speakerId` — `onDelete: 'set null'` would turn a deleted module's messages into user
-  messages, and a module can author a user-role message. `variants` is a JSON `MessageVariant[]` (`src/lib/message.ts`)
-  holding every generation of the message — the first generation and every "swipe"/regenerate
+  `src/lib/message.ts`: 0 none, 1 user, 2 assistant, 3 system — `None` is for role-less input
+  some models/providers accept) and is independent of `speakerId` (which module spoke; null = the
+  account owner or a since-deleted module). Never derive role from `speakerId` —
+  `onDelete: 'set null'` would turn a deleted module's messages into user messages, and a module
+  can author a user-role message. `variants` is a JSON `MessageVariant[]` holding every generation of the message — the first generation and every "swipe"/regenerate
   afterwards each append one entry — and `activeVariant` is the index of the one currently shown.
   Append-only, so array order is also generation order. Each variant has its own `content`
   (ordered `MessageContentBlock[]`), `model` (null for human-authored; kept per-variant rather
@@ -147,12 +149,13 @@ needs it.
   JSON functions (`json_set` vs `jsonb_set`) that don't belong behind the borrowed `Db` type.
   Holds no session reference — which session(s) it appears in, and where, lives in
   `messageSessions` instead (see below).
-- `messageSessions` — junction table between `messages` and `chatSessions`: `(messageId,
-chatSessionId, position)`, one row per (message, session) pair. **This is what makes branching
-  possible without copying message content or walking a tree at read time**: a branch is a new
-  `chatSessions` row plus a single `INSERT ... SELECT` that copies the shared prefix's
-  `(messageId, position)` rows into the new session id — no `messages` row is
-  ever duplicated, and "get session X's messages in order" stays one indexed query
+- `messageSessions` — junction table between `messages` and `chatSessions`:
+  `(messageId, chatSessionId, position)`, one row per (message, session) pair. **This is what
+  makes branching possible without copying message content or walking a tree at read time**: a
+  branch is a new `chatSessions` row plus a bulk insert of the shared prefix's
+  `(messageId, position)` rows under the new session id (select, then insert — not a single
+  `INSERT ... SELECT`, since `id()`'s default is generated client-side per row, not a SQL
+  `DEFAULT`) — no `messages` row is ever duplicated, and "get session X's messages in order" stays one indexed query
   (`messageSessions_chatSessionId_position_idx`) instead of a per-branch content copy or a
   parent-pointer walk. `position` is fractional-indexing and is deliberately a property of the
   membership row, not of `messages` itself, since branching can put the same message into more
@@ -173,10 +176,10 @@ chatSessionId, position)`, one row per (message, session) pair. **This is what m
 Discriminated union on `type`, stored as the JSON array `MessageVariant.content`
 (inside `messages.variants`):
 
-- `text` — `{ type: 'text'; text; citations? }`. `citations` (`{ url?; fileId?; title?; quote?;
-start?; end? }[]`) are the sources a provider attributed the text to — kept on the text rather
-  than as a separate block since each one belongs to a span (`start`/`end` are UTF-16 offsets
-  into `text`; omitted = whole block).
+- `text` — `{ type: 'text'; text; citations? }`. Each `Citation` is
+  `{ url?; fileId?; title?; quote?; start?; end? }` — a source the provider attributed the text
+  to. Kept on the text rather than as a separate block since each one belongs to a span
+  (`start`/`end` are UTF-16 offsets into `text`; omitted = whole block).
 - `thought` — `{ type: 'thought'; text?; summary?; ref?; hash?; redacted? }`. Providers don't agree
   on what they expose for reasoning: `text` (full chain of thought), `summary` (condensed - some
   providers, e.g. OpenAI's reasoning models, only ever give this), `ref` (opaque id to reference

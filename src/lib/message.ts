@@ -21,10 +21,10 @@ export interface MessageVariant {
 	//ordered content blocks for this generation, see MessageContentBlock below
 	content: MessageContentBlock[];
 
-	//which model generated this variant. Null for a human-authored variant. Recorded per-variant rather than trusting chatSessions.linkedModel,
-	//since swipes/regenerates can each use a different model - and since some
-	//MessageContentBlock fields (ThoughtBlock's `ref`/`hash`) are only valid replayed back to
-	//the exact model/provider that produced them
+	//which model generated this variant. Null for a human-authored variant. Recorded per-variant
+	//rather than trusting chatSessions.linkedModel, since swipes/regenerates can each use a
+	//different model - and since some MessageContentBlock fields (ThoughtBlock's `ref`/`hash`)
+	//are only valid replayed back to the exact model/provider that produced them
 	model: string | null;
 
 	//creation time, unix epoch milliseconds (a JSON column can't hold a Date)
